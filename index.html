@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Proje Panosu</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--fg:#1c2330;--mut:#667085;--line:#e1e4ea;--acc:#2f5bea;--bad:#c0362c}
+@media(prefers-color-scheme:dark){:root{--bg:#12151c;--card:#1c212b;--fg:#e8eaf0;--mut:#9aa3b5;--line:#2d3442;--acc:#7b9bff;--bad:#ff7b70}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:16px}
+h1{font-size:22px;margin:0 0 12px}h2{font-size:17px;margin:24px 0 8px}h3{font-size:14px;margin:0 0 8px}
+input,select,button,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px;max-width:100%}
+button{cursor:pointer}button.main{background:var(--acc);border-color:var(--acc);color:var(--bg)}
+form,.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+form input[name=title]{flex:1;min-width:180px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.col{border:1px solid var(--line);border-radius:10px;padding:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:8px;overflow-wrap:anywhere}
+.meta{color:var(--mut);font-size:13px;margin:4px 0}.late{color:var(--bad);font-weight:600}
+textarea{width:100%;min-height:180px}
+</style>
+</head>
+<body>
+<main>
+<h1>Proje Panosu</h1>
+<div id="summary" class="meta"></div>
+
+<h2>Görevler</h2>
+<form id="taskForm">
+  <input name="title" placeholder="Yeni görev" required aria-label="Görev">
+  <input name="owner" placeholder="Sorumlu ekip / rol" aria-label="Sorumlu ekip veya rol">
+  <input name="due" type="date" aria-label="Bitiş tarihi">
+  <select name="priority" aria-label="Öncelik"><option>Orta</option><option>Yüksek</option><option>Düşük</option></select>
+  <button class="main">Ekle</button>
+</form>
+<div id="board" class="grid"></div>
+
+<h2>Riskler</h2>
+<form id="riskForm">
+  <input name="title" placeholder="Yeni risk" required aria-label="Risk">
+  <select name="p" aria-label="Olasılık"></select>
+  <select name="i" aria-label="Etki"></select>
+  <button class="main">Ekle</button>
+</form>
+<div id="risks"></div>
+
+<h2>Haftalık durum raporu</h2>
+<textarea id="report" readonly aria-label="Rapor"></textarea>
+<div class="row">
+  <button id="copy">Raporu kopyala</button>
+  <button id="export">Yedek indir</button>
+  <button id="importBtn">Yedek yükle</button>
+  <input id="import" type="file" accept=".json" hidden>
+</div>
+<p class="meta">Veriler yalnızca bu tarayıcıda saklanır, hiçbir sunucuya gönderilmez.</p>
+</main>
+<script>
+const STORAGE_NAME = 'proje-panosu';
+const STATES = ['Yapılacak', 'Sürüyor', 'Engelli', 'Bitti'];
+const PRIORITIES = ['Yüksek', 'Orta', 'Düşük'];
+const $ = id => document.getElementById(id);
+
+// Dışarıdan gelen veriyi beklenen biçime zorlar
+function clean(d) {
+  const text = v => typeof v === 'string' ? v : '';
+  const level = v => [1, 2, 3, 4, 5].includes(v) ? v : 3;
+  const list = v => Array.isArray(v) ? v.filter(x => x && text(x.title)) : [];
+  return {
+    tasks: list(d && d.tasks).map(t => ({
+      title: t.title, owner: text(t.owner),
+      due: /^\d{4}-\d{2}-\d{2}$/.test(t.due) ? t.due : '',
+      priority: PRIORITIES.includes(t.priority) ? t.priority : 'Orta',
+      state: STATES.includes(t.state) ? t.state : STATES[0]
+    })),
+    risks: list(d && d.risks).map(r => ({ title: r.title, p: level(r.p), i: level(r.i) }))
+  };
+}
+
+let data = clean({});
+try { data = clean(JSON.parse(localStorage.getItem(STORAGE_NAME))); } catch (e) {}
+
+function el(tag, text, cls) {
+  const n = document.createElement(tag);
+  if (text) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+const today = () => new Date().toLocaleDateString('sv-SE');
+const isLate = t => t.due && t.due < today() && t.state !== 'Bitti';
+const trDate = d => d.split('-').reverse().join('.');
+
+function removeButton(list, item) {
+  const b = el('button', 'Sil');
+  b.onclick = () => {
+    if (!confirm('"' + item.title + '" silinsin mi?')) return;
+    list.splice(list.indexOf(item), 1);
+    save();
+  };
+  return b;
+}
+
+function render() {
+  const late = data.tasks.filter(isLate).length;
+  const done = data.tasks.filter(t => t.state === 'Bitti').length;
+  $('summary').textContent = `${data.tasks.length} görev · ${done} bitti · ${late} gecikmiş · ${data.risks.length} risk`;
+
+  $('board').replaceChildren(...STATES.map(state => {
+    const col = el('section', '', 'col');
+    const items = data.tasks.filter(t => t.state === state)
+      .sort((a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority));
+    col.append(el('h3', `${state} (${items.length})`));
+    for (const t of items) {
+      const card = el('div', '', 'card');
+      card.append(el('div', t.title),
+        el('div', [t.priority, t.owner, t.due && trDate(t.due)].filter(Boolean).join(' · '), 'meta'));
+      if (isLate(t)) card.append(el('div', 'Gecikti', 'late'));
+      const select = el('select');
+      select.setAttribute('aria-label', 'Durum');
+      STATES.forEach(s => select.add(new Option(s, s, false, s === t.state)));
+      select.onchange = () => { t.state = select.value; save(); };
+      const row = el('div', '', 'row');
+      row.append(select, removeButton(data.tasks, t));
+      card.append(row);
+      col.append(card);
+    }
+    return col;
+  }));
+
+  $('risks').replaceChildren(...[...data.risks].sort((a, b) => b.p * b.i - a.p * a.i).map(r => {
+    const card = el('div', '', 'card');
+    card.append(el('div', r.title),
+      el('div', `Puan ${r.p * r.i} (olasılık ${r.p} × etki ${r.i})`, r.p * r.i >= 15 ? 'late' : 'meta'),
+      removeButton(data.risks, r));
+    return card;
+  }));
+
+  $('report').value = report();
+}
+
+function report() {
+  const section = (name, lines) => `${name}:\n${lines.length ? lines.map(l => '- ' + l).join('\n') : '- Yok'}`;
+  const line = t => t.title + (t.owner ? ` (${t.owner})` : '') + (t.due ? `, ${trDate(t.due)}` : '');
+  const by = s => data.tasks.filter(t => t.state === s).map(line);
+  return [
+    `Durum raporu - ${trDate(today())}`,
+    section('Tamamlanan', by('Bitti')),
+    section('Devam eden', by('Sürüyor')),
+    section('Engelli', by('Engelli')),
+    section('Geciken', data.tasks.filter(isLate).map(line)),
+    section('Öne çıkan riskler', [...data.risks].sort((a, b) => b.p * b.i - a.p * a.i)
+      .slice(0, 3).map(r => `${r.title} (puan ${r.p * r.i})`))
+  ].join('\n\n');
+}
+
+function save() {
+  try { localStorage.setItem(STORAGE_NAME, JSON.stringify(data)); }
+  catch (e) { alert('Kaydedilemedi. "Yedek indir" ile verinizi saklayın.'); }
+  render();
+}
+
+for (const name of ['p', 'i']) {
+  const s = $('riskForm').elements[name];
+  for (let n = 1; n <= 5; n++) s.add(new Option(`${name === 'p' ? 'Olasılık' : 'Etki'} ${n}`, n, n === 3, n === 3));
+}
+
+$('taskForm').onsubmit = e => {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  if (!f.title.trim()) return;
+  data.tasks.push({ ...f, state: STATES[0] });
+  e.target.reset();
+  save();
+};
+$('riskForm').onsubmit = e => {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  if (!f.title.trim()) return;
+  data.risks.push({ title: f.title, p: Number(f.p), i: Number(f.i) });
+  e.target.reset();
+  save();
+};
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('report').value); $('copy').textContent = 'Kopyalandı'; }
+  catch (e) { $('report').select(); }
+};
+$('export').onclick = () => {
+  const a = el('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  a.download = `proje-panosu-${today()}.json`;
+  a.click();
+};
+$('importBtn').onclick = () => $('import').click();
+$('import').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const next = JSON.parse(await file.text());
+    if (!next || !Array.isArray(next.tasks) || !Array.isArray(next.risks)) throw new Error();
+    if (!confirm('Mevcut veriler yedektekilerle değiştirilsin mi?')) return;
+    data = clean(next);
+    save();
+  } catch (err) { alert('Geçerli bir yedek dosyası değil.'); }
+};
+render();
+</script>
+</body>
+</html>
